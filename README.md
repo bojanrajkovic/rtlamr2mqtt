@@ -21,6 +21,15 @@ RTLAMR2MQTT reads utility meters (water, gas, energy) using an inexpensive USB R
 
 It works by running [rtl_tcp](https://osmocom.org/projects/rtl-sdr/wiki/Rtl-sdr) to interface with the SDR hardware and [rtlamr](https://github.com/bemasher/rtlamr) to decode the meter transmissions. Readings are parsed and forwarded to MQTT in real time.
 
+rtlamr decodes on one CPU core, and each protocol adds work: IDM, SCM+ and R900 together can fall behind the dongle ("not keeping up with rtl_tcp"). So when your meters use more than one protocol, rtlamr2mqtt runs one rtlamr per protocol and shares rtl_tcp's stream between them:
+
+```
+rtl_tcp ──► fan-out ─┬─► rtlamr -msgtype=idm
+                     └─► rtlamr -msgtype=r900
+```
+
+Every rtlamr then tunes to 912.38 MHz, the frequency `-msgtype=all` uses, because rtlamr otherwise picks a different one for R900 than for IDM and SCM+. Set `-centerfreq` in `custom_parameters.rtlamr` to override it.
+
 ## What's New in This Version
 
 > [!CAUTION]
@@ -126,7 +135,7 @@ Every log line is one JSON object on stdout:
 | `time` | RFC 3339 UTC, millisecond precision |
 | `level` | `debug`, `info`, `warn`, `error`, or `fatal` |
 | `service` | Always `rtlamr2mqtt` |
-| `module` | Logger name. rtl_tcp and rtlamr output logs as `rtlamr2mqtt.rtl_tcp` and `rtlamr2mqtt.rtlamr` at `debug` |
+| `module` | Logger name. rtl_tcp and rtlamr output logs as `rtlamr2mqtt.rtl_tcp` and `rtlamr2mqtt.rtlamr` at `debug`; with one rtlamr per protocol, as `rtlamr2mqtt.rtlamr-<protocol>`. The fan-out logs as `rtlamr2mqtt.fanout` |
 | `msg` | The message |
 | `err` | On exceptions only: `type`, `message`, and `stack` |
 
@@ -145,7 +154,9 @@ An HTTP server on `METRICS_PORT` (default `9100`) serves two paths:
 | `rtlamr_meter_last_seen_timestamp_seconds` | `meter_id` | Unix time of the meter's last message |
 | `rtlamr_mqtt_publish_total` | `result` (`ok`, `error`) | Readings published to MQTT |
 | `rtlamr_mqtt_publish_duration_seconds` | | Time to publish one reading |
-| `rtlamr_process_starts_total` | `process` (`rtl_tcp`, `rtlamr`) | Child process launches, including the first |
+| `rtlamr_process_starts_total` | `process` (`rtl_tcp`, `rtlamr`, or `rtlamr-<protocol>`) | Child process launches, including the first |
+| `rtlamr_fanout_clients` | | rtlamr processes connected to the shared rtl_tcp stream |
+| `rtlamr_fanout_dropped_clients_total` | | rtlamr processes disconnected for falling more than a second behind rtl_tcp. MeterReader restarts each one |
 | `rtlamr_usb_resets_total` | `result` (`ok`, `error`, `not_found`) | USB resets of the RTL-SDR device |
 
 Listen mode records no meter metrics.

@@ -342,3 +342,63 @@ class ManagedProcess:
         """
         if self._process is not None and self._process.returncode is None:
             await self._process.wait()
+
+
+class ProcessGroup:
+    """
+    Runs several ManagedProcesses behind the part of ManagedProcess's interface that
+    MeterReader uses. Lines from every process arrive on one queue. read_line() returns
+    None once any process exits, and start_with_retry() then restarts the whole group,
+    as MeterReader would restart a single rtlamr. Restarting only the dead process would
+    leave its siblings' pending end-of-output markers and old error lines to trigger a
+    second recovery, such as another USB reset.
+    """
+
+    def __init__(self, processes: list[ManagedProcess]):
+        self.processes = processes
+        self._lines: asyncio.Queue[str | None] = asyncio.Queue()
+        self._pumps: dict[str, asyncio.Task] = {}
+
+    @property
+    def is_alive(self) -> bool:
+        return all(p.is_alive for p in self.processes)
+
+    @property
+    def exit_code(self) -> int | None:
+        return next((p.exit_code for p in self.processes if not p.is_alive), None)
+
+    @property
+    def recent_output(self) -> list[str]:
+        return [line for p in self.processes for line in p.recent_output]
+
+    async def _pump(self, process: ManagedProcess):
+        while (line := await process.read_line()) is not None:
+            await self._lines.put(line)
+        # stdout closes before the exit code is set. Wait for the exit, because
+        # MeterReader checks is_alive right after the None to decide whether to restart.
+        await process.wait_for_exit()
+        await self._lines.put(None)
+
+    async def start_with_retry(self) -> bool:
+        await self.stop()
+        for process in self.processes:
+            if not await process.start_with_retry():
+                await self.stop()
+                return False
+            self._pumps[process.name] = asyncio.create_task(self._pump(process))
+        return True
+
+    async def read_line(self) -> str | None:
+        return await self._lines.get()
+
+    async def _stop_pump(self, process: ManagedProcess):
+        pump = self._pumps.pop(process.name, None)
+        if pump is not None:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+
+    async def stop(self):
+        for process in self.processes:
+            await self._stop_pump(process)
+        await asyncio.gather(*(p.stop() for p in self.processes))
+        self._lines = asyncio.Queue()

@@ -2,7 +2,7 @@ import asyncio
 import os
 import pytest
 from unittest.mock import AsyncMock
-from process_manager import ManagedProcess
+from process_manager import ManagedProcess, ProcessGroup
 
 
 @pytest.fixture
@@ -388,3 +388,62 @@ class TestManagedProcessRestart:
         assert result is True
         assert proc.is_alive is True
         await proc.stop()
+
+
+def script(tmp_path, name, body):
+    path = tmp_path / name
+    path.write_text('#!/bin/bash\necho READY\n' + body)
+    path.chmod(0o755)
+    return ManagedProcess(name=name, command=[str(path)], ready_pattern='READY',
+                          ready_timeout=5.0, max_retries=0)
+
+
+async def read_lines(group, count):
+    lines = []
+    while len(lines) < count:
+        line = await asyncio.wait_for(group.read_line(), 5)
+        if line:
+            lines.append(line)
+    return lines
+
+
+class TestProcessGroup:
+    async def test_reads_lines_from_every_process(self, tmp_path):
+        group = ProcessGroup([
+            script(tmp_path, 'a', 'echo from-a\nsleep 30\n'),
+            script(tmp_path, 'b', 'echo from-b\nsleep 30\n'),
+        ])
+        assert await group.start_with_retry() is True
+        try:
+            assert sorted(await read_lines(group, 2)) == ['from-a', 'from-b']
+            assert group.is_alive is True
+        finally:
+            await group.stop()
+
+    async def test_one_dead_process_restarts_the_whole_group(self, tmp_path):
+        # Like the single rtlamr it replaces: siblings restarted together leave no stale
+        # end-of-output markers or old error lines to trigger a second recovery
+        long_lived = script(tmp_path, 'long', 'sleep 30\n')
+        short_lived = script(tmp_path, 'short', 'echo bye\nexit 3\n')
+        group = ProcessGroup([long_lived, short_lived])
+        assert await group.start_with_retry() is True
+        try:
+            pid = long_lived._process.pid
+            assert await read_lines(group, 1) == ['bye']
+            assert await asyncio.wait_for(group.read_line(), 5) is None
+            assert group.is_alive is False
+            assert group.exit_code == 3
+
+            assert await group.start_with_retry() is True
+            assert long_lived._process.pid != pid
+            assert await read_lines(group, 1) == ['bye']
+        finally:
+            await group.stop()
+
+    async def test_stop_stops_every_process(self, tmp_path):
+        procs = [script(tmp_path, 'a', 'sleep 30\n'), script(tmp_path, 'b', 'sleep 30\n')]
+        group = ProcessGroup(procs)
+        await group.start_with_retry()
+        await group.stop()
+        assert not any(p.is_alive for p in procs)
+        assert group.is_alive is False
