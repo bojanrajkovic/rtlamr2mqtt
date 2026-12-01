@@ -26,6 +26,10 @@ MQTT_PUBLISH_SECONDS = Histogram(
     'rtlamr_mqtt_publish_duration_seconds', 'Time to publish one reading (status, state, attributes).')
 PROCESS_STARTS = Counter(
     'rtlamr_process_starts', 'Launches of a child process, including the first.', ['process'])
+FANOUT_CLIENTS = Gauge(
+    'rtlamr_fanout_clients', 'rtlamr processes connected to the shared rtl_tcp stream.')
+FANOUT_DROPPED_CLIENTS = Counter(
+    'rtlamr_fanout_dropped_clients', 'rtlamr processes disconnected for falling behind rtl_tcp.')
 USB_RESETS = Counter(
     'rtlamr_usb_resets', 'USB resets of the RTL-SDR device, by result.', ['result'])
 

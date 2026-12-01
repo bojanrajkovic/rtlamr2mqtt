@@ -76,6 +76,20 @@ Key behaviors:
 - `stop()` sends SIGTERM to the **process group** (`start_new_session=True`), then SIGKILL after 2s
 - If `rtltcp_host` points to a remote host (not `127.0.0.1`/`localhost`), rtl_tcp is not started locally and USB management is skipped
 
+### One rtlamr per protocol
+
+rtlamr decodes on one thread, so when the meters use more than one protocol, [rtlamr2mqtt.py](rtlamr2mqtt-addon/app/rtlamr2mqtt.py) starts one rtlamr per protocol (`meters_by_protocol` in [buildcmd.py](rtlamr2mqtt-addon/app/helpers/buildcmd.py)):
+
+```
+rtl_tcp ──► RtlTcpFanout (127.0.0.1, ephemeral port) ─┬─► rtlamr-idm  ─┐
+                                                      └─► rtlamr-r900 ─┴─► ProcessGroup ─► MeterReader
+```
+
+- [rtltcp_fanout.py](rtlamr2mqtt-addon/app/rtltcp_fanout.py) opens rtl_tcp's only connection while at least one client is connected, and closes it when the last one leaves, so `tickle_rtl_tcp()` can reach rtl_tcp between sessions. The fan-out replays rtl_tcp's 12-byte header to each client. It forwards a 5-byte command only when the command changes a value, and logs a warning when it does. It disconnects a client that falls about 1s behind, so the other clients keep receiving samples.
+- Every rtlamr gets `-centerfreq=912380000`: rtlamr picks 912.38 MHz for any protocol set with R900 and 912.6 MHz otherwise, and processes sharing a dongle would retune it against each other.
+- MeterReader uses `ProcessGroup` in [process_manager.py](rtlamr2mqtt-addon/app/process_manager.py) as if it were one `ManagedProcess`. `read_line()` merges every process's lines and returns `None` once any process exits and its exit code is set. `start_with_retry()` restarts the whole group, as MeterReader would restart one rtlamr. The watchdog and sleep cycle cover all of them together.
+- With one protocol, a single rtlamr connects straight to rtl_tcp.
+
 ### Sleep/Wake Cycle
 
 When `sleep_for > 0`, after all configured meters are seen, [meter_reader.py](rtlamr2mqtt-addon/app/meter_reader.py):

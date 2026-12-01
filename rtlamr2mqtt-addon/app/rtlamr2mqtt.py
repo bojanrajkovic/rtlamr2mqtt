@@ -21,7 +21,8 @@ import helpers.buildcmd as cmd
 import helpers.usb_utils as usbutil
 import helpers.info as i
 from helpers import logs, metrics
-from process_manager import ManagedProcess
+from process_manager import ManagedProcess, ProcessGroup
+from rtltcp_fanout import RtlTcpFanout
 from meter_reader import MeterReader
 from mqtt_publisher import MQTTPublisher
 
@@ -117,12 +118,10 @@ async def main():
         if rtltcp_bin and rtltcp_args is not None:
             rtltcp_cmd = [rtltcp_bin] + rtltcp_args
 
-    rtlamr_args = cmd.build_rtlamr_args(config)
     rtlamr_bin = which('rtlamr')
     if not rtlamr_bin:
         logger.critical('rtlamr binary not found in PATH')
         sys.exit(1)
-    rtlamr_cmd = [rtlamr_bin] + rtlamr_args
 
     # USB reset callback for rtl_tcp retries (only when not using mock or remote)
     async def reset_usb():
@@ -147,13 +146,29 @@ async def main():
         stop_timeout=7.0,
     )
 
-    rtlamr_proc = ManagedProcess(
-        name='rtlamr',
-        command=rtlamr_cmd,
-        ready_pattern='GainCount',
-        ready_timeout=30.0,
-        shutdown_event=shutdown_event,
-    )
+    def rtlamr_process(name, args):
+        return ManagedProcess(
+            name=name,
+            command=[rtlamr_bin] + args,
+            ready_pattern='GainCount',
+            ready_timeout=30.0,
+            shutdown_event=shutdown_event,
+        )
+
+    # rtlamr decodes on one thread, so each protocol gets its own rtlamr, sharing
+    # rtl_tcp's stream through the fan-out
+    groups = cmd.meters_by_protocol(config['meters'])
+    fanout = None
+    if len(groups) > 1:
+        fanout = RtlTcpFanout(rtltcp_host, listen_port=0)
+        await fanout.start()
+        server = f'127.0.0.1:{fanout.port}'
+        rtlamr_proc = ProcessGroup([
+            rtlamr_process(f'rtlamr-{protocol}', cmd.build_rtlamr_args(config, meters, server))
+            for protocol, meters in groups.items()
+        ])
+    else:
+        rtlamr_proc = rtlamr_process('rtlamr', cmd.build_rtlamr_args(config))
 
     # Start rtl_tcp if local
     if not is_remote:
@@ -206,6 +221,8 @@ async def main():
     # Cleanup
     logger.info('Shutting down...')
     await rtlamr_proc.stop()
+    if fanout is not None:
+        await fanout.close()
     if not is_remote:
         await rtltcp_proc.stop()
 

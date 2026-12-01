@@ -1,5 +1,5 @@
 import pytest
-from helpers.buildcmd import build_rtlamr_args, build_rtltcp_args
+from helpers.buildcmd import build_rtlamr_args, build_rtltcp_args, meters_by_protocol
 
 
 class TestBuildRtlamrArgs:
@@ -143,3 +143,38 @@ class TestBuildRtltcpArgs:
         # No element should contain a space
         for arg in args:
             assert ' ' not in arg, f"Argument '{arg}' contains a space — will break subprocess exec"
+
+
+class TestOneRtlamrPerProtocol:
+    def test_meters_are_grouped_by_protocol(self, sample_config):
+        sample_config['meters']['44444444'] = {'id': 44444444, 'protocol': 'scm+'}
+        groups = meters_by_protocol(sample_config['meters'])
+        assert {p: sorted(m) for p, m in groups.items()} == {
+            'scm+': ['33333333', '44444444'],
+            'r900': ['22222222'],
+        }
+
+    def test_a_group_filters_on_its_own_meters_and_protocol(self, sample_config):
+        r900 = meters_by_protocol(sample_config['meters'])['r900']
+        args = build_rtlamr_args(sample_config, meters=r900, server='127.0.0.1:1235')
+        assert '-filterid=22222222' in args
+        assert '-msgtype=r900' in args
+        assert '-server=127.0.0.1:1235' in args
+        assert '-server=127.0.0.1:1234' not in args
+
+    def test_shared_rtl_tcp_means_one_center_frequency(self, sample_config):
+        # rtlamr tunes per protocol (R900 to 912.38 MHz, IDM and SCM+ to 912.6 MHz);
+        # processes sharing a dongle would retune it against each other
+        groups = meters_by_protocol(sample_config['meters'])
+        for meters in groups.values():
+            args = build_rtlamr_args(sample_config, meters=meters, server='127.0.0.1:1235')
+            assert '-centerfreq=912380000' in args
+
+    def test_a_custom_center_frequency_wins(self, sample_config):
+        sample_config['custom_parameters']['rtlamr'] = '-centerfreq=915000000'
+        r900 = meters_by_protocol(sample_config['meters'])['r900']
+        args = build_rtlamr_args(sample_config, meters=r900, server='127.0.0.1:1235')
+        assert [a for a in args if a.startswith('-centerfreq')] == ['-centerfreq=915000000']
+
+    def test_a_single_rtlamr_picks_its_own_frequency(self, sample_config):
+        assert not any(a.startswith('-centerfreq') for a in build_rtlamr_args(sample_config))

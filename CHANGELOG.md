@@ -1,5 +1,11 @@
 # CHANGELOG
 
+### Unreleased
+
+**New**
+
+- Meters on more than one protocol now get one rtlamr per protocol, sharing rtl_tcp's stream, so decoding spreads across CPU cores. rtlamr decodes on one core, and IDM, SCM+ and R900 together fall behind the dongle at the default sample rate. Every rtlamr tunes to 912.38 MHz unless `custom_parameters.rtlamr` sets `-centerfreq`. New metrics: `rtlamr_fanout_clients` and `rtlamr_fanout_dropped_clients_total`
+
 ### 2026.11.8
 
 **Fixes**
