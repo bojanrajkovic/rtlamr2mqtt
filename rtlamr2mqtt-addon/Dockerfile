@@ -7,7 +7,12 @@ WORKDIR /go/src/app
 # rtl_tcp version handles SIGTERM. Check that before bumping.
 ARG RTL_SDR_VERSION=v2.0.3
 
-RUN go install github.com/bemasher/rtlamr@v0.9.5 \
+# rtlamr v0.9.7 sets the tuner to manual gain at 0 dB when it runs without a
+# gain flag. The pinned commit restores automatic gain. Switch to v0.9.8 once
+# it's released.
+ARG RTLAMR_VERSION=14c9b33c01afe1c8f446d1b1118c0b630c2bdf4d
+
+RUN go install github.com/bemasher/rtlamr@${RTLAMR_VERSION} \
     && apt-get update \
     && apt-get install -y libusb-1.0-0-dev build-essential git cmake \
     && git clone --depth 1 --branch ${RTL_SDR_VERSION} https://git.osmocom.org/rtl-sdr.git \
